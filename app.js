@@ -454,7 +454,13 @@
   }
 
   async function callAI(userText, onDelta) {
-    const base = state.ai.base.replace(/\/+$/, '');
+    const base = String(state.ai.base || '').trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(base)) {
+      throw new Error('Base URL 未填写或格式不对（必须以 http:// 或 https:// 开头）。请在「设置」页填好后先点「保存」。');
+    }
+    if (!String(state.ai.key || '').trim()) {
+      throw new Error('API Key 未填写。请在「设置」页填好后先点「保存」。');
+    }
     const url = /\/chat\/completions$/.test(base) ? base : base + '/chat/completions';
     const messages = [{ role: 'system', content: SYS_PROMPT }];
     const q = $('#ctxToggle').checked ? currentQuestion() : null;
@@ -675,12 +681,24 @@
       renderChat();
     });
     $('#setTest').addEventListener('click', async () => {
+      // 测试前先把输入框内容同步进 state 并保存，避免“填了但没点保存”导致读到空配置
+      state.ai.base = $('#setBase').value.trim();
+      state.ai.key = $('#setKey').value.trim();
+      state.ai.model = $('#setModel').value.trim();
+      state.ai.temp = $('#setTemp').value.trim() || '0.3';
+      save();
+      if (!aiConfigured()) {
+        $('#dataInfo').textContent = '请先把 Base URL / API Key / Model 三项填全，再点「测试连接」。';
+        return;
+      }
       $('#dataInfo').textContent = '正在测试连接…';
       try {
         const r = await callAI('回复两个字：可用', null);
         $('#dataInfo').textContent = '连接成功，模型返回：' + String(r).slice(0, 80);
       } catch (e) {
-        $('#dataInfo').textContent = '连接失败：' + (e && e.message ? e.message : e);
+        const msg = (e && e.message ? e.message : String(e));
+        $('#dataInfo').textContent = '连接失败：' + msg
+          + (/HTTP 4\d\d/.test(msg) && /model/i.test(msg) ? '（请检查 Model 名称，DeepSeek 官方可用值：deepseek-chat / deepseek-reasoner）' : '');
       }
     });
 
