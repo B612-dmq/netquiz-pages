@@ -465,7 +465,17 @@
     const messages = [{ role: 'system', content: SYS_PROMPT }];
     const q = $('#ctxToggle').checked ? currentQuestion() : null;
     if (q) messages.push({ role: 'system', content: qContext(q) });
-    state.chat.slice(-12).forEach(m => messages.push({ role: m.role, content: m.content }));
+    // 只用合法角色回灌历史：界面上的 'ai' 必须映射成 'assistant'，并剔除空消息、占位消息与本地错误提示
+    const hist = state.chat
+      .filter(m => m && typeof m.content === 'string' && m.content.trim())
+      .filter(m => !m.pending)
+      .filter(m => !/^(请求失败：|尚未配置 AI 接口)/.test(m.content))
+      .slice(-12)
+      .map(m => ({ role: m.role === 'ai' ? 'assistant' : m.role, content: m.content }))
+      .filter(m => m.role === 'user' || m.role === 'assistant');
+    // 若历史末尾正是本次提问，先移除，避免同一条用户消息发两遍
+    if (hist.length && hist[hist.length - 1].role === 'user' && hist[hist.length - 1].content === userText) hist.pop();
+    hist.forEach(m => messages.push(m));
     messages.push({ role: 'user', content: userText });
 
     const body = {
@@ -536,7 +546,9 @@
       state.chat[idx].pending = false;
       if (!state.chat[idx].content) state.chat[idx].content = '(空响应)';
     } catch (e) {
-      state.chat[idx].content = '请求失败：' + (e && e.message ? e.message : e) + '\n\n排查建议：确认 Base URL 以 /v1 结尾、API Key 有效、该模型支持 CORS（浏览器直连受限时可改用支持 CORS 的代理地址）。';
+      state.chat[idx].content = '请求失败：' + (e && e.message ? e.message : e)
+        + '\n\n排查：401/403 查 API Key；400 model 查 Model 名（DeepSeek 用 deepseek-chat 或 deepseek-reasoner）；'
+        + '404 查 Base URL（DeepSeek 填 https://api.deepseek.com）；Failed to fetch 多为网络或跨域被拦截。';
     }
     save(); renderChat();
   }
