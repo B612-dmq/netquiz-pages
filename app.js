@@ -41,10 +41,10 @@
   /* ---------------- 状态 ---------------- */
   const DEFAULT_STATE = {
     records: {}, fav: {}, wrong: {}, daily: {},
-    ui: { zh: true, shuffle: false, ch: 0, scope: 'all' },
+    ui: { zh: true, shuffle: false, ch: 0, scope: 'all', simMode: 'list', simGroup: '' },
     ai: { base: '', key: '', model: '', temp: '0.3', stream: true, ctx: true },
     chat: [],
-    pos: { main: 0, wrong: 0 }
+    pos: { main: 0, wrong: 0, sim: 0 }
   };
   let state = JSON.parse(JSON.stringify(DEFAULT_STATE));
 
@@ -56,7 +56,7 @@
       state = Object.assign(JSON.parse(JSON.stringify(DEFAULT_STATE)), s || {});
       state.ui = Object.assign(JSON.parse(JSON.stringify(DEFAULT_STATE.ui)), s.ui || {});
       state.ai = Object.assign(JSON.parse(JSON.stringify(DEFAULT_STATE.ai)), s.ai || {});
-      state.pos = Object.assign({ main: 0, wrong: 0 }, s.pos || {});
+      state.pos = Object.assign({ main: 0, wrong: 0, sim: 0 }, s.pos || {});
       ['records', 'fav', 'wrong', 'daily'].forEach(k => { if (!state[k] || typeof state[k] !== 'object') state[k] = {}; });
       if (!Array.isArray(state.chat)) state.chat = [];
     } catch (e) { console.warn('load failed', e); }
@@ -155,6 +155,11 @@
   /* ---------------- 刷题区 ---------------- */
   let pick = [];        // 当前多选选中
   const qHost = () => $('#qHost');
+  function scopeHost(scopeKey) {
+    if (scopeKey === 'wrong') return $('#wrongHost');
+    if (scopeKey === 'sim') return $('#simHost');
+    return qHost();
+  }
 
   function renderPractice() {
     const list = currentList();
@@ -203,6 +208,7 @@
       '<span class="badge ' + typeCls(q.type) + '">' + (TYPE_LABEL[q.type] || q.type) + '</span>' +
       '<span class="badge diff" title="难度">' + stars(q.diff) + '</span>' +
       (isWrong(q.id) ? '<span class="badge t-multi">错题</span>' : '') +
+      (q.simOf ? '<span class="badge t-multi">同类变体</span>' : '') +
       (isFav(q.id) ? '<span class="badge">★ 收藏</span>' : '') +
       '<span class="qindex">' + (i + 1) + ' / ' + total + '</span>' +
       '</div>' +
@@ -231,7 +237,7 @@
 
   function bindCard(list, i, scopeKey) {
     const q = list[i];
-    const card = $('.qcard', qHost());
+    const card = $('.qcard', scopeHost(scopeKey));
     if (!card) return;
     pick = [];
     if (q.type === 'multi') {
@@ -264,7 +270,7 @@
         else if (act === 'prev') go(list, i - 1, scopeKey);
         else if (act === 'fav') {
           if (state.fav[q.id]) delete state.fav[q.id]; else state.fav[q.id] = now();
-          save(); renderPractice();
+          save(); rerender(scopeKey);
         } else if (act === 'ask') {
           askAbout(q);
         } else if (act === 'exp') {
@@ -274,7 +280,7 @@
         } else if (act === 'redo') {
           const rec = state.records[q.id];
           if (rec) { rec.a = Math.max(0, rec.a - 1); rec.lastAns = null; rec.last = null; }
-          save(); renderPractice();
+          save(); rerender(scopeKey);
         } else if (act === 'unwrong') {
           delete state.wrong[q.id];
           const rec = state.records[q.id];
@@ -288,9 +294,9 @@
   function go(list, target, scopeKey) {
     if (target < 0) target = 0;
     if (target > list.length - 1) target = list.length - 1;
-    state.pos[scopeKey === 'wrong' ? 'wrong' : 'main'] = target;
+    state.pos[scopeKey === 'wrong' ? 'wrong' : (scopeKey === 'sim' ? 'sim' : 'main')] = target;
     save();
-    if (scopeKey === 'wrong') renderWrong(); else renderPractice();
+    rerender(scopeKey);
   }
 
   function grade(list, i, scopeKey, sel) {
@@ -313,8 +319,8 @@
     state.records[q.id] = rec;
     state.daily[today()] = (state.daily[today()] || 0) + 1;
     save();
-    if (scopeKey === 'wrong') renderWrong(); else renderPractice();
-    const card = $('.qcard', scopeKey === 'wrong' ? $('#wrongHost') : qHost());
+    rerender(scopeKey);
+    const card = $('.qcard', scopeHost(scopeKey));
     if (card) $('.exp', card).classList.add('on', 'show-zh');
   }
 
@@ -329,6 +335,155 @@
     host.innerHTML = cardHTML(items[i], i, items.length, 'wrong');
     bindCard(items, i, 'wrong');
   }
+
+  /* ---------------- 同类错题（相似变体） ---------------- */
+  let SIM = [];
+
+  function collectSim() {
+    const out = [];
+    (function walk(a) {
+      (a || []).forEach(x => {
+        if (Array.isArray(x)) walk(x);
+        else if (x && x.id && x.q) out.push(x);
+      });
+    })(window.SIM_BANK || []);
+    const seen = {};
+    const uniq = [];
+    out.forEach(q => {
+      if (seen[q.id]) return;
+      seen[q.id] = 1;
+      if (!Array.isArray(q.opts)) q.opts = [];
+      if (!Array.isArray(q.ans)) q.ans = [];
+      if (!Array.isArray(q.optsZh) || q.optsZh.length !== q.opts.length) q.optsZh = q.opts.map(() => '');
+      q.ch = Number(q.ch) || 1;
+      if (!q.simOf) q.simOf = 'misc';
+      if (!q.simTitle) q.simTitle = '未分组变体';
+      uniq.push(q);
+    });
+    return uniq;
+  }
+
+  function simGroups() {
+    const order = [];
+    const map = {};
+    SIM.forEach(q => {
+      if (!map[q.simOf]) { map[q.simOf] = []; order.push(q.simOf); }
+      map[q.simOf].push(q);
+    });
+    return order.map(k => {
+      const items = map[k];
+      return {
+        key: k, items: items,
+        title: items[0].simTitle || '未分组变体',
+        srcQ: items[0].srcQ || '', srcZh: items[0].srcZh || '', srcAns: items[0].srcAns || ''
+      };
+    });
+  }
+
+  function simGroupByKey(key) { return simGroups().filter(g => g.key === key)[0] || null; }
+
+  function simList() {
+    if (state.ui.simMode === 'all') return SIM;
+    const g = simGroupByKey(state.ui.simGroup);
+    return g ? g.items : [];
+  }
+
+  function rerender(scopeKey) {
+    if (scopeKey === 'wrong') renderWrong();
+    else if (scopeKey === 'sim') renderSim();
+    else renderPractice();
+  }
+
+  function simStat(q) {
+    const rec = state.records[q.id];
+    if (!rec || !(rec.a > 0) || !Array.isArray(rec.lastAns)) return '<span class="simstat">未做</span>';
+    return sameSet(rec.lastAns, q.ans) ? '<span class="simstat ok">做对</span>' : '<span class="simstat bad">做错</span>';
+  }
+
+  function renderSim() {
+    const host = $('#simHost');
+    if (!host) return;
+    const groups = simGroups();
+    if ($('#simCount')) $('#simCount').textContent = SIM.length + ' 题';
+    if ($('#simGroupCount')) $('#simGroupCount').textContent = groups.length + ' 组';
+    if (!SIM.length) {
+      host.innerHTML = '<div class="empty">还没有同类变体题。把错题截图发我，我按考点补进这里。</div>';
+      return;
+    }
+    const list = simList();
+    const inPractice = (state.ui.simMode === 'all' && list.length) || (state.ui.simMode === 'group' && list.length);
+    if (inPractice) {
+      const g = simGroupByKey(state.ui.simGroup);
+      const title = state.ui.simMode === 'all' ? '全部同类变体' : (g ? g.title : '同类变体');
+      let i = Math.min(Math.max(0, state.pos.sim | 0), list.length - 1);
+      state.pos.sim = i;
+      host.innerHTML = '<div class="simgroupbar">' +
+        '<span class="badge">' + esc(title) + '</span>' +
+        '<span class="badge sec">' + (i + 1) + ' / ' + list.length + '</span>' +
+        (g && g.srcAns ? '<span class="badge sec">' + esc(g.srcAns) + '</span>' : '') +
+        '<div class="spacer"></div>' +
+        '<button class="small" data-sim="back">← 返回分组列表</button>' +
+        '</div>' + cardHTML(list[i], i, list.length, 'sim');
+      bindCard(list, i, 'sim');
+      $$('[data-sim="back"]', host).forEach(b => b.addEventListener('click', () => {
+        state.ui.simMode = 'list'; save(); renderSim();
+      }));
+      return;
+    }
+    host.innerHTML = groups.map(g => {
+      const rows = g.items.map((q, k) =>
+        '<div class="simrow" data-g="' + esc(g.key) + '" data-i="' + k + '">' +
+        '<span class="badge sec">' + esc(q.id) + '</span>' +
+        '<span class="badge ' + typeCls(q.type) + '">' + (TYPE_LABEL[q.type] || q.type) + '</span>' +
+        '<span class="badge diff">' + stars(q.diff) + '</span>' +
+        '<span class="svar">' + esc(q.variant || '') + '</span>' +
+        simStat(q) +
+        '</div>').join('');
+      return '<div class="simpanel">' +
+        '<h3>' + esc(g.title) + '<span class="badge">' + g.items.length + ' 道变体</span></h3>' +
+        '<div class="simsrc">' +
+        '<div class="srclabel">原型错题 · ORIGINAL</div>' +
+        '<div class="sq">' + esc(g.srcQ) + '</div>' +
+        (g.srcZh ? '<div class="szh">' + esc(g.srcZh) + '</div>' : '') +
+        (g.srcAns ? '<div class="sans">' + esc(g.srcAns) + '</div>' : '') +
+        '</div>' +
+        '<div class="simlist">' + rows + '</div>' +
+        '<div class="actions"><button class="primary" data-sim="start" data-g="' + esc(g.key) + '">练这一组 ›</button></div>' +
+        '</div>';
+    }).join('');
+    $$('[data-sim="start"]', host).forEach(b => b.addEventListener('click', () => {
+      state.ui.simMode = 'group'; state.ui.simGroup = b.dataset.g; state.pos.sim = 0; save(); renderSim();
+    }));
+    $$('.simrow', host).forEach(r => r.addEventListener('click', () => {
+      state.ui.simMode = 'group'; state.ui.simGroup = r.dataset.g; state.pos.sim = Number(r.dataset.i) || 0; save(); renderSim();
+    }));
+  }
+
+  function simText() {
+    const groups = simGroups();
+    const L = ['同类错题 · 相似变体清单'];
+    groups.forEach((g, gi) => {
+      L.push('');
+      L.push('=== 组 ' + (gi + 1) + '：' + g.title + ' ===');
+      L.push('[原型] ' + g.srcQ);
+      if (g.srcZh) L.push('       ' + g.srcZh);
+      if (g.srcAns) L.push('       ' + g.srcAns);
+      g.items.forEach((q, k) => {
+        L.push('');
+        L.push('(' + (k + 1) + ') ' + q.id + ' | ' + q.type + ' | diff' + q.diff + ' | ' + (q.variant || ''));
+        L.push(q.q);
+        if (q.qZh) L.push(q.qZh);
+        q.opts.forEach((o, j) => L.push('    ' + LETTERS[j] + '. ' + o));
+        L.push('答案: ' + q.ans.map(j => LETTERS[j]).join(''));
+        L.push('解析: ' + (q.exp || ''));
+        if (q.expZh) L.push('      ' + q.expZh);
+        if (q.tip) L.push('考点: ' + q.tip);
+      });
+    });
+    return L.join('\r\n');
+  }
+
+  function exportSim() { download('sim_questions_' + today() + '.txt', simText()); }
 
   /* ---------------- 统计 ---------------- */
   function renderStats() {
@@ -564,11 +719,12 @@
   /* ---------------- 视图切换 ---------------- */
   function switchView(name) {
     $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === name));
-    ['practice', 'wrong', 'stats', 'glossary', 'ai', 'settings'].forEach(v => {
+    ['practice', 'wrong', 'sim', 'stats', 'glossary', 'ai', 'settings'].forEach(v => {
       $('#view-' + v).style.display = (v === name) ? '' : 'none';
     });
     if (name === 'practice') renderPractice();
     if (name === 'wrong') renderWrong();
+    if (name === 'sim') renderSim();
     if (name === 'stats') renderStats();
     if (name === 'glossary') renderGlossary();
     if (name === 'ai') renderChat();
@@ -764,6 +920,16 @@
       if (e.target.closest && e.target.closest('.term')) tip.style.display = 'none';
     });
 
+    // 同类错题
+    if ($('#simPracticeAll')) $('#simPracticeAll').addEventListener('click', () => {
+      if (!SIM.length) return;
+      state.ui.simMode = 'all'; state.ui.simGroup = ''; state.pos.sim = 0; save(); renderSim();
+    });
+    if ($('#simBackList')) $('#simBackList').addEventListener('click', () => {
+      state.ui.simMode = 'list'; save(); renderSim();
+    });
+    if ($('#simExport')) $('#simExport').addEventListener('click', exportSim);
+
     // 快捷键
     document.addEventListener('keydown', (e) => {
       const tag = (e.target.tagName || '').toLowerCase();
@@ -798,6 +964,7 @@
   function boot() {
     loadState();
     QUESTIONS = collectBank();
+    SIM = collectSim();
     buildTermMap();
     if (!QUESTIONS.length) {
       $('#qHost').innerHTML = '<div class="empty">没有读到题库。请确认 questions_ch1.js … questions_chN.js 与本页面在同一目录，且通过 http 访问（直接双击 file:// 打开也能用）。</div>';
@@ -810,22 +977,59 @@
     const scopeChip = $('#scopeChips .chip[data-scope="' + (state.ui.scope || 'all') + '"]');
     if (scopeChip) { $$('#scopeChips .chip').forEach(x => x.classList.remove('active')); scopeChip.classList.add('active'); }
     renderPractice();
+    renderSim();
     fillSettings();
     renderChat();
   }
 
+  /* 题库/术语表补全后：重新收集并刷新界面（不重复绑定全局事件，__BOOTED 不再阻断补全路径） */
+  function refreshBank() {
+    var prevId = null;
+    try {
+      var oldList = currentList();
+      if (oldList.length) prevId = oldList[Math.min(Math.max(0, state.pos.main | 0), oldList.length - 1)].id;
+    } catch (e) { prevId = null; }
+    QUESTIONS = collectBank();
+    SIM = collectSim();
+    buildTermMap();
+    if (!QUESTIONS.length) return;
+    var list = currentList();
+    if (prevId) {
+      var k = list.findIndex(function (q) { return q.id === prevId; });
+      state.pos.main = k >= 0 ? k : 0;
+    }
+    buildChapterChips();
+    renderPractice();
+    renderSim();
+    var tab = $('.tab.active');
+    var view = tab ? tab.dataset.view : 'practice';
+    if (view === 'wrong') renderWrong();
+    if (view === 'stats') renderStats();
+    if (view === 'glossary') renderGlossary();
+    if (view === 'settings') fillSettings();
+    if (window.console) console.info('[bank] 题库已补全：' + QUESTIONS.length + ' 题，同类题 ' + (SIM ? SIM.length : 0) + ' 题');
+  }
+
+  var BOOTED = false;
+  function bootOnce() {
+    if (BOOTED) return;
+    BOOTED = true;
+    window.__BOOTED = true;
+    boot();
+  }
+
   function start() {
-    if (window.__BANK_READY) { boot(); return; }
+    if (window.__BANK_READY) { bootOnce(); return; }
+    document.addEventListener('bank-ready', function () {
+      if (BOOTED) refreshBank(); else bootOnce();
+    });
     if (window.__LOADER_ACTIVE) {
-      document.addEventListener('bank-ready', function () { boot(); }, { once: true });
-      // 兜底：若 3 秒内题库仍未就绪，也先启动（缺失章节后续补齐不影响已加载部分）
-      setTimeout(function () { if (!window.__BOOTED) { window.__BANK_READY = true; boot(); } }, 3000);
+      // 极端兜底（仅加载器卡死时生效）：不抢跑、不置 __BANK_READY，题库补齐后由 bank-ready 重新收集并重渲染
+      setTimeout(function () { if (!BOOTED) bootOnce(); }, 20000);
       return;
     }
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-    else boot();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootOnce);
+    else bootOnce();
   }
-  var _boot = boot;
-  boot = function () { if (window.__BOOTED) return; window.__BOOTED = true; _boot(); };
   start();
 })();

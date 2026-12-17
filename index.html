@@ -127,6 +127,23 @@ kbd{font-family:var(--mono);font-size:11.5px;border:1px solid var(--line);border
   .brand small{display:none}
 }
 
+/* ---- 同类错题 ---- */
+.simpanel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin-bottom:16px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.simpanel h3{margin:0 0 12px;font-size:16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.simsrc{background:var(--bg);border:1px dashed var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+.simsrc .srclabel{font-size:11.5px;letter-spacing:.08em;color:var(--sub);font-weight:600;margin-bottom:7px}
+.simsrc .sq{font-size:14.5px;line-height:1.6}
+.simsrc .szh{font-size:13px;color:var(--sub);margin-top:7px;border-left:3px solid var(--brand-soft);padding-left:9px}
+.simsrc .sans{font-size:12px;color:var(--warn);margin-top:7px}
+.simlist{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+.simrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:.12s}
+.simrow:hover{border-color:var(--brand);background:var(--brand-soft)}
+.simrow .svar{flex:1 1 260px;min-width:200px;font-size:13.5px;color:var(--sub);line-height:1.5}
+.simstat{font-size:12px;padding:2px 9px;border-radius:999px;background:var(--bg);border:1px solid var(--line);color:var(--sub);white-space:nowrap}
+.simstat.ok{background:var(--ok-soft);color:var(--ok);border-color:var(--ok-soft)}
+.simstat.bad{background:var(--bad-soft);color:var(--bad);border-color:var(--bad-soft)}
+.simnote{font-size:13px;color:var(--sub);margin:0 0 14px}
+.simgroupbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}
 </style>
 </head>
 <body class="show-zh">
@@ -136,6 +153,7 @@ kbd{font-family:var(--mono);font-size:11.5px;border:1px solid var(--line);border
     <nav class="tabs" id="tabs">
       <button class="tab active" data-view="practice">刷题</button>
       <button class="tab" data-view="wrong">错题本</button>
+      <button class="tab" data-view="sim">同类错题</button>
       <button class="tab" data-view="stats">统计</button>
       <button class="tab" data-view="glossary">术语</button>
       <button class="tab" data-view="ai">AI 问答</button>
@@ -175,6 +193,19 @@ kbd{font-family:var(--mono);font-size:11.5px;border:1px solid var(--line);border
       <button class="small" id="wrongClear">清空错题本</button>
     </div>
     <div id="wrongHost"></div>
+  </section>
+
+  <!-- ============ 同类错题 ============ -->
+  <section id="view-sim" style="display:none">
+    <div class="toolbar">
+      <div class="group"><label>同类错题</label><span id="simCount" class="badge">0 题</span><span id="simGroupCount" class="badge sec">0 组</span></div>
+      <div class="spacer"></div>
+      <button class="small" id="simPracticeAll">练全部变体</button>
+      <button class="small" id="simBackList">返回分组列表</button>
+      <button class="small" id="simExport">导出同类错题(txt)</button>
+    </div>
+    <div id="simHost"></div>
+    <div class="hint">每组 = 一道原型错题 + 若干「换视角不换考点」的变体。同组题目共享同一考点与解题框架，但题干条件与提问方式不同，避免只改数字的空转。</div>
   </section>
 
   <!-- ============ 统计 ============ -->
@@ -250,19 +281,30 @@ kbd{font-family:var(--mono);font-size:11.5px;border:1px solid var(--line);border
 <div id="tipLayer" style="position:fixed;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 11px;font-size:13px;box-shadow:0 6px 20px rgba(16,24,40,.16);max-width:320px;display:none;z-index:99"></div>
 
 <script>
+/* 题库加载器：并行请求全部题库/术语/同类题脚本，全部结束（成功或失败）后才置 __BANK_READY 并广播 bank-ready */
 window.__LOADER_ACTIVE = true;
+window.__BANK_FILES = ['questions_ch1.js','questions_ch2.js','questions_ch3.js','questions_ch4.js','questions_ch5.js','questions_ch6.js','questions_ch7.js','questions_ch8.js','questions_ch9.js','glossary.js','sim_questions.js'];
 (function(){
-  var files = ['questions_ch1.js','questions_ch2.js','questions_ch3.js','questions_ch4.js','questions_ch5.js','questions_ch6.js','questions_ch7.js','questions_ch8.js','questions_ch9.js','glossary.js'];
-  var i = 0;
-  function next(){
-    if (i >= files.length) { window.__BANK_READY = true; document.dispatchEvent(new Event('bank-ready')); return; }
-    var s = document.createElement('script');
-    s.src = files[i++];
-    s.onload = next;
-    s.onerror = next;
-    document.head.appendChild(s);
+  var files = window.__BANK_FILES;
+  var pending = files.length;
+  var failed = [];
+  var fired = false;
+  function settle(){
+    if (--pending > 0 || fired) return;
+    fired = true;
+    window.__BANK_READY = true;
+    window.__BANK_FAILED = failed.slice();
+    if (failed.length && window.console) console.warn('[loader] 题库脚本加载失败：' + failed.join(', '));
+    document.dispatchEvent(new Event('bank-ready'));
   }
-  next();
+  if (!pending) { window.__BANK_READY = true; document.dispatchEvent(new Event('bank-ready')); return; }
+  files.forEach(function(f){
+    var s = document.createElement('script');
+    s.src = f;
+    s.onload = settle;
+    s.onerror = function(){ failed.push(f); settle(); };
+    document.head.appendChild(s);
+  });
 })();
 </script>
 <script src="app.js"></script>
